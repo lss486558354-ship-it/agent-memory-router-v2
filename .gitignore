@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# 测试与静态检查缓存
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# 记忆数据：每个项目的本地私有数据，绝不入库
+data/
+raw_data/*
+!raw_data/.gitkeep
+/memory.db
+/memory.db-wal
+/memory.db-shm
+
+# 工具备份与临时文件
+.backups/
+.agent-workflow-backups/
+BUG_DESCRIPTION.md
+*.tmp
+
+# 本地环境
+.env
+.env.*

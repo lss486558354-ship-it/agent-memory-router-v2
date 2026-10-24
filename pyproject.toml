@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-memory-router"
+version = "0.2.0"
+description = "项目自治的 Agent 本地记忆路由：先搜摘要，再按需取原文"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["mcp>=2.0,<3.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[project.scripts]
+agent-projects = "projects_cli:main"
+agent-memory-mcp = "mcp_server:main"
+
+[project.urls]
+Homepage = "https://github.com/lss486558354-ship-it/agent-memory-router-v2"
+Source = "https://github.com/lss486558354-ship-it/agent-memory-router-v2"
+
+[tool.setuptools]
+py-modules = [
+    "memory_core",
+    "mcp_server",
+    "project_registry",
+    "projects_cli",
+    "register_project",
+]
+packages = ["templates"]
+
+[tool.setuptools.package-data]
+templates = ["*.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
