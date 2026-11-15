@@ -7,6 +7,9 @@
 [![MCP](https://img.shields.io/badge/MCP-2.0-green)](https://modelcontextprotocol.io/)
 [![License](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
+> **配套长任务框架：** [`Agent-LongRun-Framework-v3`](https://github.com/lss486558354-ship-it/Agent-LongRun-Framework-v3)
+> —— 7 态任务机 + 单轮写租约，把本路由器作为项目级记忆后端。
+
 ---
 
 ## v2 改了什么

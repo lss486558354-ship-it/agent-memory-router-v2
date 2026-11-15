@@ -1,6 +1,6 @@
 # 项目索引：Agent Memory Router
 
-> 最后更新：2026-10-25（v0.2 项目自治）
+> 最后更新：2026-11-15（v2/v3 交叉链接 + GitHub Topics）
 > 本文件供 Agent 快速建立全局认知。**不需要读它以外的文件就能知道项目长什么样**，
 > 具体实现再按需查看对应源码。
 
@@ -167,6 +167,7 @@ write_index：同目录 .tmp → replace 原子写
 | 2026-10-25 | v0.2：旧 `data/memory.db` 自动复制迁移并保留旧库 |
 | 2026-10-25 | v0.2：测试增至 47 个（项目隔离、注册表、脚手架） |
 | 2026-10-25 | v0.2：更新 README / CLAUDE.md / .cursorrules / Skill / 本索引 |
+| 2026-11-15 | 增加与 Agent-LongRun-Framework-v3 的交叉链接；补 GitHub Topics（MCP 发现性） |
 
 ## 九、技术债务
 
