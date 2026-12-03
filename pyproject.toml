@@ -17,6 +17,7 @@ dev = ["pytest>=8.0", "ruff>=0.6"]
 [project.scripts]
 agent-projects = "projects_cli:main"
 agent-memory-mcp = "mcp_server:main"
+agent-capabilities = "capabilities.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/lss486558354-ship-it/agent-memory-router-v2"
@@ -30,7 +31,7 @@ py-modules = [
     "projects_cli",
     "register_project",
 ]
-packages = ["templates"]
+packages = ["templates", "capabilities"]
 
 [tool.setuptools.package-data]
 templates = ["*.md"]
