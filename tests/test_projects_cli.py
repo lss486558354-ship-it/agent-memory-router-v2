@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -44,9 +45,9 @@ def test_scaffold_creates_expected_files(
 
     config = json.loads((root / ".mcp.json").read_text(encoding="utf-8"))
     entry = config["mcpServers"]["agent-memory-router"]
-    assert entry["args"][0] == str(ROOT / "mcp_server.py")
-    assert entry["args"][1:3] == ["--project_path", str(root)]
+    assert entry["args"][-2:] == ["--project_path", "auto"]
     assert entry["env"]["PYTHONUTF8"] == "1"
+    assert Path(entry["command"]).exists()
 
     assert (root / "memory.db").exists()
     assert (root / "raw_data").is_dir()
@@ -177,3 +178,299 @@ def test_register_script(
     entry = json.loads(capsys.readouterr().out)
     assert entry["path"] == str(project.resolve())
     assert len(list_projects()) == 1
+
+
+# ---------------------------------------------------------------------------
+# doctor：只读体检
+# ---------------------------------------------------------------------------
+
+
+def test_doctor_ok(
+    registry_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = make_project(tmp_path)
+    projects_cli.scaffold_project(project, router_path=ROOT)
+    memory_core.configure(project)
+    memory_core.add_entity(type="note", title="体检记录", content="正文")
+
+    code = projects_cli.main(["doctor", "--json"])
+
+    assert code == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is True
+    project_report = report["projects"][0]
+    assert project_report["db"]["integrity"] == "ok"
+    assert project_report["db"]["entities"] == 1
+    assert project_report["db"]["raw"] == {"relative": 1}
+    assert project_report["mcp"]["issues"] == []
+
+
+def test_doctor_is_read_only(
+    registry_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = make_project(tmp_path)
+    register_project.register_project(project, router_path=ROOT)
+
+    assert not (project / "memory.db").exists()
+
+    projects_cli.main(["doctor", "--json"])
+
+    assert not (project / "memory.db").exists()
+
+
+def test_doctor_reports_missing_db(
+    registry_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = make_project(tmp_path)
+    register_project.register_project(project, router_path=ROOT)
+
+    code = projects_cli.main(["doctor", "--json"])
+
+    assert code == 1
+    report = json.loads(capsys.readouterr().out)
+    issues = report["projects"][0]["issues"]
+    assert any("memory.db 不存在" in issue for issue in issues)
+
+
+def test_doctor_reports_missing_raw(
+    registry_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = make_project(tmp_path)
+    projects_cli.scaffold_project(project, router_path=ROOT)
+    memory_core.configure(project)
+    record = memory_core.add_entity(
+        type="note", title="待删原文", content="正文"
+    )
+    (project / "raw_data" / record["id"] / "raw.txt").unlink()
+
+    code = projects_cli.main(["doctor", "--json"])
+
+    assert code == 1
+    report = json.loads(capsys.readouterr().out)
+    db = report["projects"][0]["db"]
+    assert db["raw"]["missing"] == 1
+    assert db["missing"][0]["id"] == record["id"]
+
+
+def test_doctor_reports_bad_mcp_command(
+    registry_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = make_project(tmp_path)
+    projects_cli.scaffold_project(project, router_path=ROOT)
+    mcp_path = project / ".mcp.json"
+    data = json.loads(mcp_path.read_text(encoding="utf-8"))
+    data["mcpServers"]["agent-memory-router"]["command"] = str(
+        project / "missing-python.exe"
+    )
+    mcp_path.write_text(json.dumps(data), encoding="utf-8")
+
+    code = projects_cli.main(["doctor", "--json"])
+
+    assert code == 1
+    report = json.loads(capsys.readouterr().out)
+    issues = report["projects"][0]["mcp"]["issues"]
+    assert any("command 不存在" in issue for issue in issues)
+
+
+def test_doctor_counts_legacy_fallback(
+    registry_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = make_project(tmp_path)
+    projects_cli.scaffold_project(project, router_path=ROOT)
+    memory_core.configure(project)
+    record = memory_core.add_entity(type="note", title="旧路径", content="正文")
+    with memory_core.connect() as conn:
+        conn.execute(
+            "UPDATE entities SET file_path = ? WHERE id = ?",
+            (r"D:\old-machine\raw_data\missing\raw.txt", record["id"]),
+        )
+
+    code = projects_cli.main(["doctor", "--json"])
+
+    assert code == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["projects"][0]["db"]["raw"] == {"fallback": 1}
+
+
+def test_doctor_reports_dead_index_entry(
+    registry_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = make_project(tmp_path)
+    register_project.register_project(project, router_path=ROOT)
+    shutil.rmtree(project)
+
+    code = projects_cli.main(["doctor", "--json"])
+
+    assert code == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["projects"][0]["exists"] is False
+    assert any(
+        "项目目录不存在" in issue
+        for issue in report["projects"][0]["issues"]
+    )
+
+
+# ---------------------------------------------------------------------------
+# 可迁移 MCP 入口
+# ---------------------------------------------------------------------------
+
+
+def test_mcp_entry_updates_config(
+    registry_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = make_project(tmp_path)
+
+    code = projects_cli.main(
+        ["mcp-entry", str(project), "--router-path", str(ROOT), "--json"]
+    )
+
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    config = json.loads((project / ".mcp.json").read_text(encoding="utf-8"))
+    entry = config["mcpServers"]["agent-memory-router"]
+    assert entry["args"][-2:] == ["--project_path", "auto"]
+    assert Path(entry["command"]).exists()
+    assert "launcher" not in payload
+
+
+def test_mcp_entry_all_updates_registered_projects(
+    registry_home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = make_project(tmp_path, "first")
+    second = make_project(tmp_path, "second")
+    register_project.register_project(first, router_path=ROOT)
+    register_project.register_project(second, router_path=ROOT)
+
+    code = projects_cli.main(
+        ["mcp-entry", "--all", "--router-path", str(ROOT), "--json"]
+    )
+
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload["results"]) == 2
+    for project in (first, second):
+        config = json.loads(
+            (project / ".mcp.json").read_text(encoding="utf-8")
+        )
+        entry = config["mcpServers"]["agent-memory-router"]
+        assert entry["args"][-2:] == ["--project_path", "auto"]
+
+
+# ---------------------------------------------------------------------------
+# repair
+# ---------------------------------------------------------------------------
+
+
+def test_repair_dry_run_keeps_absolute_path(
+    registry_home: Path, tmp_path: Path
+) -> None:
+    project = make_project(tmp_path)
+    projects_cli.scaffold_project(project, router_path=ROOT)
+    memory_core.configure(project)
+    record = memory_core.add_entity(
+        type="note", title="旧路径", content="正文"
+    )
+    absolute = str(project / "raw_data" / record["id"] / "raw.txt")
+    with memory_core.connect() as conn:
+        conn.execute(
+            "UPDATE entities SET file_path = ? WHERE id = ?",
+            (absolute, record["id"]),
+        )
+
+    report = projects_cli.repair_project(project, apply=False)
+
+    assert any(a["kind"] == "file_path" for a in report["actions"])
+    assert memory_core.get_entity(record["id"])["file_path"] == absolute
+
+
+def test_repair_apply_rewrites_absolute_path(
+    registry_home: Path, tmp_path: Path
+) -> None:
+    project = make_project(tmp_path)
+    projects_cli.scaffold_project(project, router_path=ROOT)
+    memory_core.configure(project)
+    record = memory_core.add_entity(
+        type="note", title="旧路径", content="正文"
+    )
+    absolute = str(project / "raw_data" / record["id"] / "raw.txt")
+    with memory_core.connect() as conn:
+        conn.execute(
+            "UPDATE entities SET file_path = ? WHERE id = ?",
+            (absolute, record["id"]),
+        )
+
+    projects_cli.repair_project(project, apply=True)
+
+    assert (
+        memory_core.get_entity(record["id"])["file_path"]
+        == f"raw_data/{record['id']}/raw.txt"
+    )
+    assert memory_core.read_raw_data(record["id"])["content"] == "正文"
+
+
+def test_repair_skips_missing_raw(
+    registry_home: Path, tmp_path: Path
+) -> None:
+    project = make_project(tmp_path)
+    projects_cli.scaffold_project(project, router_path=ROOT)
+    memory_core.configure(project)
+    record = memory_core.add_entity(
+        type="note", title="缺原文", content="正文"
+    )
+    (project / "raw_data" / record["id"] / "raw.txt").unlink()
+
+    report = projects_cli.repair_project(project, apply=True)
+
+    assert any("原文缺失" in issue for issue in report["issues"])
+    assert memory_core.get_entity(record["id"])["file_path"] == (
+        f"raw_data/{record['id']}/raw.txt"
+    )
+
+
+def test_repair_rewrites_mcp_entry(
+    registry_home: Path, tmp_path: Path
+) -> None:
+    project = make_project(tmp_path)
+    projects_cli.scaffold_project(project, router_path=ROOT)
+    mcp_path = project / ".mcp.json"
+    mcp_path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "agent-memory-router": {
+                        "command": "missing.exe",
+                        "args": [],
+                        "env": {},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = projects_cli.repair_project(project, apply=True)
+
+    config = json.loads(mcp_path.read_text(encoding="utf-8"))
+    entry = config["mcpServers"]["agent-memory-router"]
+    assert entry["args"][-2:] == ["--project_path", "auto"]
+    assert Path(entry["command"]).exists()
+    assert any(a["kind"] == "mcp_entry_written" for a in report["actions"])
+
+
+def test_repair_relocates_index(
+    registry_home: Path, tmp_path: Path
+) -> None:
+    project = make_project(tmp_path, "old")
+    projects_cli.scaffold_project(project, router_path=ROOT)
+    root = tmp_path / "root"
+    root.mkdir()
+    moved = root / "old"
+    shutil.move(str(project), str(moved))
+
+    code = projects_cli.main(
+        ["repair", "--all", "--root", str(root), "--apply", "--json"]
+    )
+
+    assert code == 0
+    rows = list_projects()
+    assert rows[0]["path"] == str(moved.resolve())

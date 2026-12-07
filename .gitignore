@@ -28,6 +28,8 @@ raw_data/*
 BUG_DESCRIPTION.md
 *.tmp
 
-# 本地环境
+# 本地环境 / 本机 Agent 配置
 .env
 .env.*
+.mcp.json
+.claude/

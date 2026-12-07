@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-memory-router"
-version = "0.2.0"
+version = "0.3.0"
 description = "项目自治的 Agent 本地记忆路由：先搜摘要，再按需取原文"
 readme = "README.md"
 requires-python = ">=3.10"

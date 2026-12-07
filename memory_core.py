@@ -146,6 +146,33 @@ def configure(project_path: str | Path | None = None) -> Path:
     return root
 
 
+def find_project_root(
+    start: str | Path | None = None, *, stop_at: str | Path | None = None
+) -> tuple[Path, str] | None:
+    """从 start（默认 cwd）向上查找项目根标记。
+
+    返回 `(目录, marker)`，marker 为 `memory.db` / `.mcp.json` / `.git`。
+    全局优先 `memory.db`，其次 `.mcp.json`，最后 `.git`；同一 marker
+    取最近的一层。`stop_at` 用于限定搜索边界（测试/沙盒）。
+
+    调用方必须自己决定接受哪种 marker —— `auto` 入口只接受
+    `memory.db`，避免在错误目录里初始化出一个空库。
+    """
+    current = Path(start or os.getcwd()).expanduser()
+    if current.is_file():
+        current = current.parent
+    current = current.resolve()
+    stop = Path(stop_at).expanduser().resolve() if stop_at else None
+
+    for marker in ("memory.db", ".mcp.json", ".git"):
+        for directory in (current, *current.parents):
+            if (directory / marker).exists():
+                return directory, marker
+            if stop is not None and directory == stop:
+                break
+    return None
+
+
 def migrate_legacy_db() -> dict[str, str] | None:
     """把 v0.1 的 `<项目>/data/memory.db` 复制到 `<项目>/memory.db`。
 
@@ -284,6 +311,68 @@ def _record_dir(record_id: str) -> Path:
     return path
 
 
+def _relative_raw_path(raw_file: Path) -> str:
+    """把原文路径存成相对项目根、POSIX 分隔符的形式。
+
+    绝对路径会让整个库在换机或换目录后失效；相对路径只依赖
+    `ROOT`，迁移时不需要重写数据库。POSIX 分隔符保证 Windows
+    和 Linux 写出的索引可以互相解析。
+    """
+    try:
+        return raw_file.relative_to(ROOT).as_posix()
+    except ValueError:
+        # ROOT 之外的路径不应出现；保留原值让读取端的 resolver 处理。
+        return str(raw_file)
+
+
+def inspect_raw_path(record_id: str, file_path: str) -> dict[str, Any]:
+    """只读诊断一条记录的原文路径，不抛 RecordNotFound。
+
+    status:
+        relative  —— 相对路径，且落在当前 RAW_DIR 内
+        absolute  —— 绝对路径，且落在当前 RAW_DIR 内
+        fallback  —— 索引路径不可用，按记录 ID 回退成功
+        missing   —— 以上都不存在
+    """
+    _validate_record_id(record_id)
+    raw_root = RAW_DIR.resolve()
+
+    stored = Path(file_path or "")
+    is_relative = not stored.is_absolute()
+    candidate = (ROOT / stored) if is_relative else stored
+    candidate = candidate.resolve()
+    attempted = [str(candidate)]
+
+    if candidate.is_relative_to(raw_root) and candidate.exists():
+        status = "relative" if is_relative else "absolute"
+        return {"status": status, "path": str(candidate), "attempted": attempted}
+
+    fallback = _record_dir(record_id) / "raw.txt"
+    attempted.append(str(fallback))
+    if fallback.exists():
+        return {"status": "fallback", "path": str(fallback), "attempted": attempted}
+
+    return {"status": "missing", "path": None, "attempted": attempted}
+
+
+def _resolve_raw_path(record_id: str, file_path: str) -> Path:
+    """解析一条记录的原文路径；缺失时抛错并列出尝试路径。
+
+    回退逻辑见 `inspect_raw_path`：旧机绝对路径不满足时按记录
+    ID 回退，而不是直接拒绝 —— 否则迁移后的旧记忆全部读不到。
+    """
+    info = inspect_raw_path(record_id, file_path)
+    if info["path"] is not None:
+        return Path(info["path"])
+
+    shown = "\n".join(f"  - {path}" for path in info["attempted"])
+    raise RecordNotFound(
+        "索引存在但原文文件缺失。已尝试：\n"
+        f"{shown}\n"
+        "如果项目目录被移动过，请检查 raw_data/ 是否随项目一起迁移。"
+    )
+
+
 def _prefix_for(type_: str) -> str:
     return TYPE_PREFIXES.get(normalize_type(type_), DEFAULT_PREFIX)
 
@@ -368,6 +457,7 @@ def add_entity(
         record_dir = _record_dir(rid)
         record_dir.mkdir(parents=True, exist_ok=True)
         raw_file = record_dir / "raw.txt"
+        stored_path = _relative_raw_path(raw_file)
 
         # 先写临时文件再改名：中途崩溃不会留下半截原文。
         tmp_file = record_dir / "raw.txt.tmp"
@@ -382,7 +472,7 @@ def add_entity(
                     (id, type, title, keywords, file_path, created_at, update_version)
                 VALUES (?, ?, ?, ?, ?, ?, 1)
                 """,
-                (rid, type_, title.strip(), keyword_text, str(raw_file), created_at),
+                (rid, type_, title.strip(), keyword_text, stored_path, created_at),
             )
             for target_id, relation_type in relations or []:
                 _validate_record_id(target_id)
@@ -474,6 +564,9 @@ def update_entity(
         tmp_file = raw_file.with_suffix(".txt.tmp")
         tmp_file.write_text(content, encoding="utf-8")
         tmp_file.replace(raw_file)
+        # 正文重写后同步刷新索引里的路径，避免旧绝对路径残留。
+        fields.append("file_path = ?")
+        params.append(_relative_raw_path(raw_file))
 
     fields.append("update_version = update_version + 1")
     params.append(record_id)
@@ -557,12 +650,7 @@ def read_raw_data(record_id: str, *, max_chars: int | None = None) -> dict[str, 
     if entity is None:
         raise RecordNotFound(f"记录不存在：{record_id}")
 
-    path = Path(entity["file_path"])
-    if not path.exists():
-        raise RecordNotFound(
-            f"索引存在但原文文件缺失：{path}。"
-            "数据可能被手工删过，建议用 cli.py list 核对。"
-        )
+    path = _resolve_raw_path(record_id, entity["file_path"])
 
     size = path.stat().st_size
     if size > MAX_RAW_BYTES:

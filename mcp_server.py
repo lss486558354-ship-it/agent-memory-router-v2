@@ -306,7 +306,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    memory_core.configure(args.project_path)
+    project_path = args.project_path
+    if project_path == "auto":
+        found = memory_core.find_project_root()
+        if found is None:
+            print(
+                "错误：--project_path auto 未找到项目根"
+                "（memory.db / .mcp.json / .git 均不存在）。",
+                file=sys.stderr,
+            )
+            return 2
+        root, marker = found
+        if marker != "memory.db":
+            print(
+                f"错误：找到 {marker}，但同目录没有 memory.db：{root}\n"
+                "请先运行 `agent-projects init` 初始化记忆库，"
+                "或显式传 --project_path。",
+                file=sys.stderr,
+            )
+            return 2
+        project_path = str(root)
+
+    memory_core.configure(project_path)
 
     if args.check:
         return check()

@@ -344,3 +344,155 @@ def test_legacy_db_is_migrated(tmp_path: Path) -> None:
     assert info["migrated_from"] == str(legacy_db)
     assert core.read_raw_data(record["id"])["content"] == "旧正文"
     assert legacy_db.exists()  # 旧库保留，可回退
+
+
+# ---------------------------------------------------------------------------
+# 迁移：原文路径相对化与回退
+# ---------------------------------------------------------------------------
+
+
+def set_file_path(record_id: str, path: str) -> None:
+    """模拟旧版本写入的绝对路径，或人为篡改索引。"""
+    with core.connect() as conn:
+        conn.execute(
+            "UPDATE entities SET file_path = ? WHERE id = ?",
+            (path, record_id),
+        )
+
+
+def test_new_record_stores_relative_posix_path(memory_home: Path) -> None:
+    """新写入必须是相对路径，且用 / 分隔，跨平台和迁移都不依赖旧根。"""
+    record = add()
+
+    assert record["file_path"] == "raw_data/D_0001/raw.txt"
+    assert "\\" not in record["file_path"]
+
+
+def test_read_after_project_move(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """整个项目目录移动后，旧记录仍可读。"""
+    original = tmp_path / "original"
+    original.mkdir()
+    core.configure(original)
+    core.init_db()
+    record = core.add_entity(
+        type="note", title="迁移测试", content="迁移后仍可读"
+    )
+
+    moved = tmp_path_factory.mktemp("moved") / "project"
+    shutil.move(str(original), str(moved))
+    core.configure(moved)
+
+    assert core.read_raw_data(record["id"])["content"] == "迁移后仍可读"
+
+
+def test_legacy_absolute_path_falls_back_to_id(
+    memory_home: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """旧机绝对路径不在当前 RAW_DIR 下时，按记录 ID 回退。"""
+    record = add(content="旧正文")
+    old_home = tmp_path_factory.mktemp("old_home")
+    legacy = old_home / "raw_data" / record["id"] / "raw.txt"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("旧正文", encoding="utf-8")
+    set_file_path(record["id"], str(legacy))
+
+    assert core.read_raw_data(record["id"])["content"] == "旧正文"
+
+
+def test_absolute_path_outside_raw_dir_is_not_read(memory_home: Path) -> None:
+    """RAW_DIR 之外的绝对路径不能被信任，即使文件存在。"""
+    record = add(content="合法正文")
+    secret = memory_home / "secret.txt"
+    secret.write_text("不应读到", encoding="utf-8")
+    shutil.rmtree(memory_home / "raw_data" / record["id"])
+    set_file_path(record["id"], str(secret))
+
+    with pytest.raises(core.RecordNotFound):
+        core.read_raw_data(record["id"])
+
+
+def test_relative_path_outside_raw_dir_is_rejected(memory_home: Path) -> None:
+    """相对路径也不能用 ../ 跳出 RAW_DIR。"""
+    record = add()
+    secret = memory_home.parent / "secret.txt"
+    secret.write_text("不应读到", encoding="utf-8")
+    shutil.rmtree(memory_home / "raw_data" / record["id"])
+    set_file_path(record["id"], "../secret.txt")
+
+    with pytest.raises(core.RecordNotFound):
+        core.read_raw_data(record["id"])
+
+
+def test_missing_raw_reports_attempted_paths(memory_home: Path) -> None:
+    """两条路径都不存在时，错误信息要列出尝试过的路径。"""
+    record = add()
+    shutil.rmtree(memory_home / "raw_data" / record["id"])
+
+    with pytest.raises(core.RecordNotFound) as excinfo:
+        core.read_raw_data(record["id"])
+
+    message = str(excinfo.value)
+    assert "已尝试" in message
+    assert "raw_data" in message
+    assert record["id"] in message
+
+
+def test_update_refreshes_file_path_to_relative(memory_home: Path) -> None:
+    """更新正文时顺手把旧绝对路径改成相对路径。"""
+    record = add(content="旧内容")
+    set_file_path(
+        record["id"],
+        str(memory_home / "raw_data" / record["id"] / "raw.txt"),
+    )
+
+    updated = core.update_entity(record["id"], content="新内容")
+
+    assert updated["file_path"] == "raw_data/D_0001/raw.txt"
+    assert core.read_raw_data(record["id"])["content"] == "新内容"
+
+
+# ---------------------------------------------------------------------------
+# 项目根自动发现
+# ---------------------------------------------------------------------------
+
+
+def test_find_project_root_prefers_memory_db(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    sub = project / "sub"
+    sub.mkdir(parents=True)
+    (project / "memory.db").touch()
+    (sub / ".git").mkdir()
+
+    found = core.find_project_root(sub, stop_at=tmp_path)
+
+    assert found == (project.resolve(), "memory.db")
+
+
+def test_find_project_root_falls_back_to_mcp_json(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".mcp.json").write_text("{}", encoding="utf-8")
+    (project / ".git").mkdir()
+
+    found = core.find_project_root(project, stop_at=tmp_path)
+
+    assert found == (project.resolve(), ".mcp.json")
+
+
+def test_find_project_root_uses_git_last(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".git").mkdir()
+
+    found = core.find_project_root(project, stop_at=tmp_path)
+
+    assert found == (project.resolve(), ".git")
+
+
+def test_find_project_root_returns_none_within_boundary(tmp_path: Path) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+
+    assert core.find_project_root(empty, stop_at=tmp_path) is None
